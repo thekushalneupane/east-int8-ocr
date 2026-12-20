@@ -1,0 +1,19 @@
+from fastapi import FastAPI
+from pydantic import BaseModel,Field
+from typing import Literal, Optional
+import joblib
+from contextlib import asynccontextmanager
+from fastapi.staticfiles import StaticFiles
+
+ml_model = {}
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    ml_model['model'] = joblib.load('credit_
+    ml_model['threshold'] = joblib.load('cre
+
+    yield
+
+    ml_model.clear()
+
+app = FastAPI(lifespan = lifespan)

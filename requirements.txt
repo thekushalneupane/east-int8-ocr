@@ -1,5 +1,7 @@
 tensorflow
 opencv-python
 numpy
+pandas
+matplotlib
 pytesseract
 gradio

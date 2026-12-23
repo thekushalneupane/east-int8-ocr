@@ -1,6 +1,6 @@
 # EAST int8 Quantization Benchmark + OCR Pipeline
 
-Does int8 quantization hurt a text detector, and does it matter once the detected text is actually read? This project compares the float and int8 TFLite versions of the **EAST** text detector, first on its own (size, speed, box accuracy), then as the first stage of a small OCR pipeline with Tesseract.
+Does int8 quantization hurt a text detector, and does it matter once the detected text is actually read? This project compares the float and int8 TFLite versions of the **EAST** text detector, first on its own (size, speed, box accuracy), then as the first stage of a small OCR pipeline with Tesseract, and finally wraps the pipeline in a small Gradio web app.
 
 OCR has two stages: **detection** finds *where* the text is (word boxes), and **recognition** reads *what* it says. EAST is the detector, and Tesseract is the recognizer.
 
@@ -8,6 +8,7 @@ OCR has two stages: **detection** finds *where* the text is (word boxes), and **
 
 - **Part 1 (detection):** int8 cut the model size by about half with no measurable accuracy loss on this test set, and gave no speedup on a Colab CPU.
 - **Part 2 (OCR):** the float and int8 detectors produced almost the same text when read by the same recognizer. The pipeline beat reading the raw image on chat text but lost to it on code.
+- **Web app:** upload a screenshot, pick float or int8, and get the detected boxes and the recognized text. Tiling large images fixed missed small text in informal testing.
 
 ## Part 1: float vs int8 detection
 
@@ -40,13 +41,14 @@ Accuracy against hand labels: 4 screenshots (code, receipt, chat, terminal) with
 
 Pipeline: image, then EAST (float or int8), then word boxes, grouped into lines, each line cropped and read by Tesseract.
 
-The whole pipeline is one function in the notebook (section "The final pipeline (one function)"):
+The pipeline is one function, `ocr_image`, in the notebook (section "The final pipeline (one function)") and in `pipeline.py`:
 
 ```python
 text = ocr_image(interp, img)   # interp = float or int8 EAST model, img = image read with cv2
 ```
 
 It runs the detector, groups the boxes into lines, crops each line, and reads it with Tesseract. The defaults are 16 px horizontal and 4 px vertical crop padding.
+
 Two design findings:
 
 - Reading **single-word crops** worked poorly, because the word boxes are a few pixels off and often cut letters, which produced fragments. Reading **each line as one crop** worked much better.
@@ -66,6 +68,25 @@ The CER table above was measured with 4 px horizontal crop padding. The function
 - Float and int8 detectors give almost the same text, so quantizing the detector did not measurably hurt recognition.
 - The pipeline helped on chat text (about 3x lower CER than the raw image) but did worse than the raw image on code. The whole-image run got no cleanup (no inversion or upscaling), so part of the chat gain comes from the crop preprocessing, not only the detector.
 - Some characters at the start and end of code lines were lost (for example `ml` and `{}`), and Tesseract made case and quote errors (`Optional` vs `optional`).
+
+## Web app
+
+`app.py` is a small [Gradio](https://www.gradio.app/) app on top of `pipeline.py`. You upload a screenshot and get the detected boxes drawn on the image plus the recognized text.
+
+Options in the app:
+
+- **Detector:** int8 or float EAST.
+- **Tile large images:** splits big screenshots into overlapping 320x320 tiles, so small text is not shrunk below what the detector can see. It is slower, because each tile is a separate model run.
+- **Extra left margin:** widens each line's crop to the left, which can recover short tokens at the start of a line that the detector missed.
+
+The app also applies a small rule-based fix that turns misread bullets at the start of a line (`e`, `|`, `.`, `-`, and similar) into `•`.
+
+**What I observed while trying it on a few screenshots** (informal, not scored with CER):
+
+- Wide screenshots with small text lost whole lines without tiling. With tiling on, boxes covered every word on the test screenshots and the text was nearly correct.
+- Very short tokens at the start of code lines (`H, W`, `x1`, `if`) are still often missed by the detector.
+- Tesseract misreads bullets, and a slashed or dotted zero can come out as `@`.
+- The bullet fix is a heuristic. It can wrongly turn a real line that starts with `-` or `|` followed by a capital letter into a bullet.
 
 ## Method
 
@@ -88,22 +109,30 @@ The CER table above was measured with 4 px horizontal crop padding. The function
 - Timing is from a shared Colab CPU. Int8 often speeds up on hardware with integer acceleration (phone NPUs, DSPs), which was not tested here.
 - Scores depend on my labeling and transcription choices.
 - The Part 2 pipeline was tuned on the same two images it was scored on, so the numbers show a pattern, not a general result.
+- Tiling, the left-margin option and the bullet fix in the app were checked by eye on a few screenshots, not measured, and tiling makes large images slower.
+- Detection only finds text above a score threshold, and Tesseract is not built for tiny monospace code, so code screenshots remain the weakest case.
 
 ## Repository contents
 
 - `benchmark.ipynb`: the full notebook (Part 1 benchmark, Part 2 OCR pipeline)
+- `pipeline.py`: the standalone pipeline (model loading, detection, tiling, line grouping, OCR)
+- `app.py`: the Gradio web app
+- `requirements.txt`: Python packages for the app
 - `data/`: the screenshots, their LabelMe `.json` label files, and the `.txt` transcripts
+
+The `.tflite` model files are not included in this repository.
 
 ## Reproduce
 
-1. Install Python packages: `tensorflow`, `opencv-python`, `numpy`, `pandas`, `matplotlib`, `pytesseract`.
-2. Install the Tesseract program (Windows: `winget install --id tesseract-ocr.tesseract -e`). Set `pytesseract.pytesseract.tesseract_cmd` to its `tesseract.exe` path.
-3. TODO: add the download steps or link for the two `.tflite` model files, and place them next to the notebook.
-4. Put the files from `data/` where the notebook expects them, then run the cells in order.
+1. Install the Tesseract program (Windows: `winget install --id tesseract-ocr.tesseract -e`). `pipeline.py` looks for it at `C:\Program Files\Tesseract-OCR\tesseract.exe`; on other systems, make sure `tesseract` is on your PATH.
+2. TODO: add the download steps or link for the two `.tflite` model files. Place them next to the scripts as `east_float_320.tflite` and `east_model_int8.tflite`.
+3. Create a virtual environment and install the packages:
 
-## Possible next steps
+   ```
+   pip install -r requirements.txt
+   ```
 
-- Add more labeled images and transcripts to shrink the noise.
-- Tile tall or dense images so small text is larger at the model's input size.
-- Test on mobile hardware.
-- Wrap the pipeline in a small upload-and-read app.
+4. Run the app, then open the local address it prints (usually `http://127.0.0.1:7860`):
+
+   ```
+   python app.py
